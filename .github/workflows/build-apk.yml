@@ -25,7 +25,21 @@ jobs:
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" --install "platforms;android-37" "build-tools;36.0.0" "platform-tools"
+          "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" || true
+          # Resolve exact Android 37 package ID (e.g. platforms;android-37.0 or preview)
+          PKG_37=$("$SDKMANAGER" --list --include_obsolete=false 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -u | head -n 1)
+          if [ -n "$PKG_37" ]; then
+            echo "Installing $PKG_37"
+            "$SDKMANAGER" --install "$PKG_37"
+          else
+            echo "Checking channel=1/2/3 for Android 37..."
+            PKG_37_BETA=$("$SDKMANAGER" --list --channel=1 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -u | head -n 1)
+            if [ -n "$PKG_37_BETA" ]; then
+              "$SDKMANAGER" --install --channel=1 "$PKG_37_BETA"
+            else
+              echo "Letting Gradle/AGP auto-download required compileSdk 37."
+            fi
+          fi
 
       - name: Ensure debug.keystore exists
         run: |
