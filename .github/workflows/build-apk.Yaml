@@ -15,18 +15,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate Gradle project root
+      - name: Locate or extract Android project
         id: find_root
         run: |
-          echo "Repository contents:"
-          find . -maxdepth 3 -not -path '*/.git*'
-          SETTINGS_FILE=$(find . -maxdepth 4 -name "settings.gradle.kts" -o -name "settings.gradle" | head -n 1)
+          # Check if Gradle files are already unzipped in the repo
+          SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)
+
+          # If not found, look for a zip file (e.g. app.zip) and unzip it automatically
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::Could not find settings.gradle.kts or settings.gradle anywhere in the repository! Make sure you uploaded the Android project files."
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Found archive: $ZIP_FILE — extracting..."
+              mkdir -p extracted_project
+              unzip -o -q "$ZIP_FILE" -d extracted_project
+              SETTINGS_FILE=$(find extracted_project -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)
+            fi
+          fi
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Could not find settings.gradle.kts or settings.gradle (even after checking zip files)."
+            find . -maxdepth 3 -not -path '*/.git*'
             exit 1
           fi
+
           PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-          echo "Found Gradle project root at: $PROJECT_DIR"
+          echo "Gradle project root: $PROJECT_DIR"
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
@@ -37,19 +50,20 @@ jobs:
 
       - name: Accept Android SDK licenses & install Platform 37
         run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" || true
-          PKG_37=$("$SDKMANAGER" --list --include_obsolete=false 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -u | head -n 1)
+          "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" > /dev/null 2>&1 || true
+          PKG_37=$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -u | head -n 1 || true)
           if [ -n "$PKG_37" ]; then
             echo "Installing $PKG_37"
             "$SDKMANAGER" --install "$PKG_37"
           else
-            PKG_37_BETA=$("$SDKMANAGER" --list --channel=1 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -u | head -n 1)
+            PKG_37_BETA=$("$SDKMANAGER" --list --channel=1 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -u | head -n 1 || true)
             if [ -n "$PKG_37_BETA" ]; then
               "$SDKMANAGER" --install --channel=1 "$PKG_37_BETA"
             else
-              echo "Letting Gradle/AGP auto-download required compileSdk 37."
+              echo "Skipping explicit install; Gradle/AGP will download compileSdk 37 automatically."
             fi
           fi
 
@@ -87,5 +101,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Bataqati-debug-apk
-          path: "**/app/build/outputs/apk/debug/*.apk"
+          path: "${{ steps.find_root.outputs.dir }}/app/build/outputs/apk/debug/*.apk"
           if-no-files-found: error
